@@ -34,7 +34,7 @@ FolderHide/
 
 ## 安装、使用与安全模式
 
-1. 在电脑执行 `./build.sh`，将生成的 `FolderHide-v1.0.0.zip` 用 Magisk 安装，然后重启。
+1. 在电脑执行 `./build.sh`，将生成的 `Releases/FolderHide-v1.0.0.zip` 作为 GitHub Release 附件上传（不要提交 ZIP 到 PR），再用 Magisk 安装，然后重启。
 2. 在 root shell 添加目录：`su -c '/data/adb/modules/folderhide/action.sh add /storage/emulated/0/Download/Test global'`。
 3. 添加文件：同一命令会自动识别类型。查看：`action.sh list`；重载：`action.sh reload`。
 4. 紧急恢复：`su -c 'touch /data/adb/folderhide/disable'` 后重启，或执行 `action.sh safe-on`。删除该文件并 `safe-off` 后恢复。
@@ -52,3 +52,7 @@ FolderHide/
 * 文件规则显示为不可读的空文件、目录规则显示为空目录，并不保证 `stat()` 返回 ENOENT。
 * 导出 `action.sh export > backup.json`；导入当前为受控 `rules.db` 格式：先备份，使用 `action.sh import /absolute/path`。损坏配置应先用备份恢复；每次写入通过临时文件+`mv` 原子替换且使用目录锁。
 * 卸载前可执行 `action.sh safe-on`。若系统无法启动，在 recovery 删除 `/data/adb/modules/folderhide` 或创建 `/data/adb/folderhide/disable`。
+
+## 发布维护者说明
+
+`Releases/` 仅是本地构建输出目录，ZIP 由 `.gitignore` 排除，避免 PR 系统拒绝二进制 diff。发布时运行 `./build.sh`，然后将生成的 ZIP **作为 GitHub Release asset 上传**；不要将其 `git add`。
