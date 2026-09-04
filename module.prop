@@ -1,0 +1,6 @@
+id=folderhide
+name=FolderHide
+version=1.0.0
+versionCode=100
+author=FolderHide contributors
+description=Safe mount-based file and directory concealment (Android 10+).
