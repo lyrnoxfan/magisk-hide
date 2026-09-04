@@ -1,8 +1,75 @@
-/* Requires a root bridge exposing window.FolderHideApi.request(method,path,body).
-   Static WebView mode remains safe/read-only rather than pretending it can change root state. */
-const app=document.querySelector('#app'), api=window.FolderHideApi;
-async function req(method,path,body){if(!api)throw Error('此 WebUI 需要 Root Manager API Bridge。可使用 action.sh 管理规则。');return api.request(method,path,body)}
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function dashboard(){try{let x=await req('GET','/api/status');let d=x.data;app.innerHTML=`<h1>概览</h1><section class="grid">${[['启用规则',d.enabled_rules],['已挂载',d.mounted_rules],['总规则',d.total_rules],['SELinux',d.selinux]].map(x=>`<article class="card"><small>${x[0]}</small><h2>${esc(x[1])}</h2></article>`).join('')}</section>`}catch(e){app.innerHTML=`<h1>FolderHide</h1><article class="card warning">${esc(e.message)}<br><small>安全限制：浏览器不能直接执行 root 命令。请在 root shell 使用 <code>action.sh</code>，或由兼容的管理器提供 API Bridge。</small></article>`}}
-async function rules(){try{let x=await req('GET','/api/rules');app.innerHTML='<h1>规则</h1><form class="card add" id="add"><input name="path" placeholder="/storage/emulated/0/Download/example" required><select name="mode"><option value="global">全局隐藏</option><option value="app_specific">指定应用（需 Zygisk 伴侣）</option><option value="temporary">临时隐藏</option></select><button>添加规则</button></form><section id="list"></section>';let list=document.querySelector('#list');x.data.forEach(r=>{let n=document.querySelector('#rule').content.cloneNode(true);n.querySelector('.path').textContent=r.path;n.querySelector('.meta').textContent=`${r.type} · ${r.mode}`;let t=n.querySelector('.toggle');t.checked=r.enabled;t.onchange=()=>req('POST',`/api/rules/${r.id}/${t.checked?'enable':'disable'}`).then(rules);n.querySelector('.delete').onclick=()=>req('DELETE',`/api/rules/${r.id}`).then(rules);list.append(n)});document.querySelector('#add').onsubmit=e=>{e.preventDefault();let f=new FormData(e.target);req('POST','/api/rules',Object.fromEntries(f)).then(rules)}}catch(e){app.innerHTML=`<h1>规则</h1><article class="card warning">${esc(e.message)}</article>`}}
-function settings(){app.innerHTML='<h1>设置</h1><article class="card"><strong>安全模式</strong><p class="meta">创建 <code>/data/adb/folderhide/disable</code> 后重启，可跳过全部规则。</p><strong>主题</strong><p class="meta">界面遵循系统深浅色模式。</p></article>'}document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>({dashboard,rules,settings})[b.dataset.page]());dashboard();
+import { exec } from 'kernelsu';
+
+// KernelSU executes this file inside the module WebUI, not a normal browser.
+// Keep all privileged work in action.sh; this UI only supplies validated arguments.
+const MODDIR = '/data/adb/modules/folderhide';
+const app = document.querySelector('#app');
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\\"'\\\"'")}'`;
+}
+
+function run(action, ...args) {
+  const result = exec(`sh ${shellQuote(`${MODDIR}/action.sh`)} ${action} ${args.map(shellQuote).join(' ')}`);
+  if (result.errno !== 0) throw new Error(result.stderr || `命令执行失败（${result.errno}）`);
+  try {
+    const response = JSON.parse(result.stdout);
+    if (!response.success) throw new Error(response.error?.message || '模块操作失败');
+    return response.data;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(result.stdout || result.stderr || '模块返回了无效数据');
+    throw error;
+  }
+}
+
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+}
+
+function showError(title, error) {
+  app.innerHTML = `<h1>${title}</h1><article class="card warning">${esc(error.message)}</article>`;
+}
+
+function dashboard() {
+  try {
+    const data = run('status');
+    app.innerHTML = `<h1>概览</h1><section class="grid">${[
+      ['启用规则', data.enabled_rules], ['已挂载', data.mounted_rules],
+      ['总规则', data.total_rules], ['SELinux', data.selinux],
+    ].map(([label, value]) => `<article class="card"><small>${label}</small><h2>${esc(value)}</h2></article>`).join('')}</section>`;
+  } catch (error) { showError('FolderHide', error); }
+}
+
+function rules() {
+  try {
+    const data = run('list');
+    app.innerHTML = '<h1>规则</h1><form class="card add" id="add"><input name="path" placeholder="/storage/emulated/0/Download/example" required><select name="mode"><option value="global">全局隐藏</option><option value="app_specific">指定应用（需 Zygisk 伴侣）</option><option value="temporary">临时隐藏</option></select><button>添加规则</button></form><section id="list"></section>';
+    const list = document.querySelector('#list');
+    data.forEach(rule => {
+      const node = document.querySelector('#rule').content.cloneNode(true);
+      node.querySelector('.path').textContent = rule.path;
+      node.querySelector('.meta').textContent = `${rule.type} · ${rule.mode}`;
+      const toggle = node.querySelector('.toggle');
+      toggle.checked = rule.enabled;
+      toggle.onchange = () => { try { run(toggle.checked ? 'enable' : 'disable', rule.id); rules(); } catch (error) { showError('规则', error); } };
+      node.querySelector('.delete').onclick = () => { try { run('delete', rule.id); rules(); } catch (error) { showError('规则', error); } };
+      list.append(node);
+    });
+    document.querySelector('#add').onsubmit = event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      try { run('add', form.get('path'), form.get('mode')); rules(); } catch (error) { showError('规则', error); }
+    };
+  } catch (error) { showError('规则', error); }
+}
+
+function settings() {
+  app.innerHTML = '<h1>设置</h1><article class="card"><strong>安全模式</strong><p class="meta">创建 <code>/data/adb/folderhide/disable</code> 后重启，可跳过全部规则。</p><strong>主题</strong><p class="meta">界面遵循系统深浅色模式。</p></article>';
+}
+
+document.querySelectorAll('[data-page]').forEach(button => {
+  button.onclick = () => ({ dashboard, rules, settings })[button.dataset.page]();
+});
+dashboard();
