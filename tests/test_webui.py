@@ -77,7 +77,9 @@ class WebUITests(unittest.TestCase):
         self.page.locator('#target-package').fill('com.fixture.selected');self.page.locator('#app-export').click()
         self.page.wait_for_function("document.querySelector('#output').value.includes('com.fixture.selected')")
         obj=json.loads(self.page.locator('#output').input_value());self.assertEqual(obj,{'version':1,'rules':[{'package':'com.fixture.selected','path':'/storage/emulated/0/Download/private','directory':True}]})
-        self.assertEqual(self.calls[before:],[('list',[])])
+        # The settings page may still finish its read-only status request.
+        observed=self.calls[before:];self.assertEqual(observed.count(('list',[])),1)
+        self.assertTrue(all(a in ('status','list') and not args for a,args in observed),observed)
         self.assertTrue(self.rules[0]['mounted'])
         self.page.locator('#target-package').fill('com.app; id');self.page.locator('#app-export').click();self.page.get_by_text('请输入目标应用的有效包名',exact=True).wait_for()
     def test_saved_failure_refreshes_without_duplicate(self):
