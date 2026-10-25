@@ -32,6 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      # API30's image userdata minimum can exceed disk-size. The ephemeral runner's
+      # unrelated preinstalled toolchains are not needed by this Android-only job.
+      - name: Reserve disk for Android emulator
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$HOME"
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
