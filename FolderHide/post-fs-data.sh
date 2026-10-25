@@ -2,4 +2,4 @@
 MODDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$MODDIR/scripts/core.sh"
 fh_bootstrap
-# Do not mount here: credential-encrypted storage and app processes are not ready.
+# Do not mount before credential-encrypted storage is available.

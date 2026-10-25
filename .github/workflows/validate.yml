@@ -1,0 +1,56 @@
+name: Validate module
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  control-plane:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        seed: [20261025, 20261026, 20261027]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update -qq && sudo apt-get install -y busybox
+      - run: for f in FolderHide/*.sh FolderHide/scripts/*.sh; do busybox ash -n "$f"; done
+      - run: python3 tests/test_runtime.py
+        env:
+          TEST_SEED: ${{ matrix.seed }}
+      - run: node tests/bridge.mjs
+      - run: python3 tools/package.py
+      - uses: actions/upload-artifact@v4
+        if: matrix.seed == 20261025
+        with:
+          name: FolderHide-installable-module
+          path: dist/*.zip
+  linux-mounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y busybox
+      - run: bash tests/real_mounts.sh
+        env:
+          TEST_REAL_CASES: '32'
+  webui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.64.1
+      - run: python -m playwright install --with-deps chromium
+      - run: mkdir -p test-results && python tests/test_webui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WebUI-screenshot
+          path: test-results/*.png

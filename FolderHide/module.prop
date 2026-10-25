@@ -1,6 +1,6 @@
 id=folderhide
 name=FolderHide
-version=1.0.0
-versionCode=100
+version=1.1.0
+versionCode=110
 author=FolderHide contributors
-description=Safe mount-based file and directory concealment (Android 10+).
+description=Mount-based empty-content masks, not root hiding. App visibility requires device verification (Android 10+).
