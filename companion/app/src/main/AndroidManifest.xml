@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+ <!-- User-configured arbitrary package names cannot be listed in static queries. Only used for UID/package validation; no network permission. -->
+ <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+ <application android:label="FolderHide 分应用" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:icon="@drawable/ic_folderhide" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:extractNativeLibs="false">
+  <meta-data android:name="xposedmodule" android:value="true" />
+  <meta-data android:name="xposeddescription" android:value="只对所选应用隐藏普通存储路径；不是 root 隐藏工具" />
+  <meta-data android:name="xposedminversion" android:value="93" />
+  <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <provider android:name=".RulesProvider" android:authorities="io.github.lyrnoxfan.folderhide.rules" android:exported="true" android:grantUriPermissions="true" />
+  <receiver android:name=".GrantReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+ </application>
+</manifest>

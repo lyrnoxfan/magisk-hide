@@ -71,6 +71,17 @@ class WebUITests(unittest.TestCase):
         self.page.locator('#import-path').fill('/storage/emulated/0/a\'b.db');self.page.locator('#import').click();self.page.wait_for_function("!document.querySelector('#import').disabled")
         self.assertIn(('import',["/storage/emulated/0/a'b.db"]),self.calls)
         self.page.locator('#safe').click();self.page.get_by_text('安全模式：已开启',exact=True).wait_for();self.assertTrue(self.safe)
+    def test_companion_export_is_read_only_and_explicit(self):
+        self.rules=[{'id':'1','path':'/storage/emulated/0/Download/private','type':'directory','enabled':1,'mounted':True,'mode':'global'}, {'id':'2','path':'/storage/emulated/0/Download/off','type':'file','enabled':0,'mounted':False,'mode':'global'}]
+        self.open();self.nav('settings');before=len(self.calls)
+        self.page.locator('#target-package').fill('com.fixture.selected');self.page.locator('#app-export').click()
+        self.page.wait_for_function("document.querySelector('#output').value.includes('com.fixture.selected')")
+        obj=json.loads(self.page.locator('#output').input_value());self.assertEqual(obj,{'version':1,'rules':[{'package':'com.fixture.selected','path':'/storage/emulated/0/Download/private','directory':True}]})
+        # The settings page may still finish its read-only status request.
+        observed=self.calls[before:];self.assertEqual(observed.count(('list',[])),1)
+        self.assertTrue(all(a in ('status','list') and not args for a,args in observed),observed)
+        self.assertTrue(self.rules[0]['mounted'])
+        self.page.locator('#target-package').fill('com.app; id');self.page.locator('#app-export').click();self.page.get_by_text('请输入目标应用的有效包名',exact=True).wait_for()
     def test_saved_failure_refreshes_without_duplicate(self):
         self.open();self.nav('rules');self.add('/storage/emulated/0/saved-but-failed');self.page.get_by_text('Configuration was saved, but a mount/unmount failed.',exact=True).wait_for();self.assertEqual(sum(a=='add' for a,b in self.calls),1)
     def test_late_mutation_does_not_override_navigation(self):

@@ -9,13 +9,13 @@
 - 系统命名空间与应用命名空间不同。模块先进入 PID 1 的挂载命名空间，再由服务每 5 秒扫描 Android 应用 UID / Zygote 的独立挂载命名空间，逐个尝试挂载、验证、到期恢复和失败重试。`/data/media/<user>/...` 在应用侧映射为 `/storage/emulated/<user>/...`，仅在该实际路径存在时尝试。
 - 这是轮询式覆盖，不是 Zygisk 的进程创建前钩子。新进程在首次扫描前、已打开的文件描述符、缓存、其他存储别名以及不可进入的命名空间可能仍看到原内容。不能用它保护秘密免受恶意应用读取。
 - `mounted_rules` 只统计系统命名空间里核对过内核 mount ID 的规则。`namespace_report` 单独显示上次观察到的应用命名空间核对结果（verified / failed / pending），不代表所有应用均不可见。没有进程时 observed 为 0，不是隐藏成功证明。
-- 指定应用模式过去只是跳过执行，现明确拒绝，避免继续假报成功。此版本只支持持续与临时内容覆盖。
+- KSU 后端仍明确拒绝 `app_specific` 挂载模式，避免假报成功。分应用视图由新增的独立 [LSPosed companion APK](companion/README.md) 实现，必须启用目标作用域并关闭重叠的全局规则；它与挂载式内容遮罩不同，框架注入效果尚待验收。
 
 ## 安装
 
 要求 Android 10+、root，以及管理器提供的 BusyBox（含 `flock`、`nsenter`、`readlink`、`awk`、`stat`）。脚本优先使用 KernelSU 的 `/data/adb/ksu/bin/busybox` 或 Magisk 的 `/data/adb/magisk/busybox`；不会下载二进制、关闭 SELinux、停止应用或修改其他模块。
 
-运行 `python3 tools/package.py`，产物为 `dist/FolderHide-1.1.0.zip`。ZIP 根目录直接包含 `module.prop`，不是外套 `FolderHide/` 的源码压缩包。在管理器中选择此 ZIP 安装并重启。
+运行 `python3 tools/package.py`，产物为 `dist/FolderHide-1.2.0.zip`。ZIP 根目录直接包含 `module.prop`，不是外套 `FolderHide/` 的源码压缩包。在管理器中选择此 ZIP 安装并重启。
 
 KernelSU：从模块管理器打开 WebUI。桥接代码随模块本地提供，没有裸 npm 导入、CDN 或编译依赖。Magisk 本身不提供 KernelSU WebUI 桥接，可使用 root 命令行；第三方 WebUI 插件未验证。
 
@@ -76,3 +76,7 @@ python3 tools/package.py
 真实 Linux 测试在私有挂载命名空间中运行，不触碰主机全局挂载。它验证文件 / 目录遮罩、恢复、不反复重挂，以及既有和新派生命名空间的覆盖与恢复；这些仍不是 Android / FUSE / SELinux / 实际应用可见性的证明。
 
 具体修复依据、测试计数及限制见 `docs/repair-validation.md`。
+
+## LSPosed 分应用 companion
+
+同仓 `companion/` 包含可构建 APK、按包名路径规则、只读 UID 绑定 provider、Java 文件视图 hook 及 best-effort libc native hook，并有 selected/control 多进程验收夹具。KSU WebUI 可生成显式包名 JSON，但不自动停用挂载、不自动安装 APK。详见 companion 使用说明和支持矩阵。不要把已编译、主机测试、Android provider 测试当成 LSPosed/Android 17 效果证明。
