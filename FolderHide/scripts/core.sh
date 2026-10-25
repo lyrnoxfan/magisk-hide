@@ -88,7 +88,7 @@ fh_validate_rule(){
     temporary)
       case "$3" in ''|*[!0-9]*) fh_json_error INVALID_EXPIRY 'Temporary rules require a future Unix timestamp'; return 1;; esac
       [ "${#3}" -le 10 ] && [ "$3" -gt "$(date +%s)" ] || { fh_json_error INVALID_EXPIRY 'Expiry must be in the future'; return 1; };;
-    app_specific) fh_json_error UNSUPPORTED_MODE 'Per-app hiding is not implemented; no Zygisk companion is bundled'; return 1;;
+    app_specific) fh_json_error UNSUPPORTED_MODE 'KSU does not apply per-app rules; use the FolderHide LSPosed companion APK and disable overlapping global rules'; return 1;;
     *) fh_json_error INVALID_MODE 'Use global or temporary'; return 1;;
   esac
 }
