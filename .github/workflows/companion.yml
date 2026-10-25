@@ -52,6 +52,8 @@ jobs:
           api-level: 30
           arch: x86_64
           profile: pixel_2
+          # Pixel profile defaults exceed remaining runner disk after NDK/SDK install.
+          disk-size: 2048M
           script: bash tests/android_provider.sh
       - uses: actions/upload-artifact@v4
         if: always()
