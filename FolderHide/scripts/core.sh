@@ -1,29 +1,191 @@
 #!/system/bin/sh
-# FolderHide: deliberately POSIX ash; never eval user-controlled values.
-MODDIR=${MODDIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}; [ -d "$MODDIR/scripts" ] || MODDIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# POSIX/BusyBox ash. Rule storage is a strict, versioned pipe-delimited database.
+MODDIR=${MODDIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 FH_BASE=/data/adb/folderhide
-FH_CONFIG=$FH_BASE/config; FH_RUNTIME=$FH_BASE/runtime; FH_LOGDIR=$FH_BASE/logs
-FH_RULES=$FH_CONFIG/rules.db; FH_RULES_JSON=$FH_CONFIG/rules.json; FH_SETTINGS=$FH_CONFIG/settings.json
-FH_LOG=$FH_LOGDIR/module.log; FH_MOUNTS=$FH_RUNTIME/mounts.db; FH_LOCK=$FH_RUNTIME/lock
-fh_now(){ date '+%Y-%m-%dT%H:%M:%SZ'; }
-fh_log(){ level=$1; shift; mkdir -p "$FH_LOGDIR"; printf '%s [%s] %s\n' "$(fh_now)" "$level" "$*" >> "$FH_LOG"; [ "$(wc -c < "$FH_LOG" 2>/dev/null)" -gt 262144 ] && tail -n 1200 "$FH_LOG" > "$FH_LOG.tmp" && mv "$FH_LOG.tmp" "$FH_LOG"; }
-fh_json_ok(){ data=${2:-'{}'}; printf '{"success":true,"message":"%s","data":%s}\n' "$1" "$data"; }
-fh_json_error(){ printf '{"success":false,"error":{"code":"%s","message":"%s"}}\n' "$1" "$2"; }
-fh_json_lines(){ printf '{"success":true,"data":['; first=1; while IFS= read -r x; do [ $first = 1 ] || printf ','; first=0; printf '"%s"' "$(printf %s "$x" | sed 's/\\/\\\\/g;s/"/\\"/g')"; done; printf ']}\n'; }
-fh_lock(){ n=0; while ! mkdir "$FH_LOCK" 2>/dev/null; do n=$((n+1)); [ "$n" -gt 50 ] && return 1; sleep 0.1; done; trap 'rmdir "$FH_LOCK" 2>/dev/null' EXIT INT TERM; }
-fh_unlock(){ rmdir "$FH_LOCK" 2>/dev/null; trap - EXIT INT TERM; }
-fh_bootstrap(){ umask 077; mkdir -p "$FH_CONFIG" "$FH_RUNTIME" "$FH_LOGDIR" "$FH_BASE/backup"; [ -f "$FH_RULES" ] || printf '#id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until\n' > "$FH_RULES"; [ -f "$FH_SETTINGS" ] || printf '{"auto_apply":true,"debug":false,"log_level":"info","keep_data":false}\n' > "$FH_SETTINGS"; fh_write_json; }
-fh_valid_path(){ p=$1; [ -n "$p" ] && [ "${p#/}" != "$p" ] || return 1; case "$p" in *'..'*|*//*|*[!A-Za-z0-9._/@+:-]*) return 1;; esac; case "$p" in /|/system|/system/*|/vendor|/vendor/*|/product|/product/*|/apex|/apex/*|/data|/data/adb|/data/adb/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/mnt|/mnt/*) return 1;; esac; return 0; }
-fh_valid_packages(){ [ -z "$1" ] && return 0; printf %s "$1" | grep -Eq '^[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*$'; }
-fh_exists_type(){ [ -f "$1" ] && printf file || { [ -d "$1" ] && printf directory; }; }
-fh_id(){ (date +%s; cat /proc/uptime 2>/dev/null) | cksum | awk '{print $1}'; }
-fh_write_json(){ [ -f "$FH_RULES" ] || return; tmp=$FH_RULES_JSON.tmp; printf '[\n' > "$tmp"; first=1; while IFS='|' read -r rid path type enabled mode packages created updated until; do [ "${rid#\#}" != "$rid" ] && continue; [ -n "$rid" ] || continue; [ "$first" = 1 ] || printf ',\n' >> "$tmp"; first=0; printf '{"id":"%s","path":"%s","type":"%s","enabled":%s,"mode":"%s","packages":["%s"],"created_at":"%s","updated_at":"%s","temporary_until":"%s"}' "$rid" "$path" "$type" "$enabled" "$mode" "$(printf %s "$packages" | sed 's/,/","/g')" "$created" "$updated" "$until" >> "$tmp"; done < "$FH_RULES"; printf '\n]\n' >> "$tmp"; mv "$tmp" "$FH_RULES_JSON"; }
-fh_list_rules(){ fh_write_json; printf '{"success":true,"data":'; cat "$FH_RULES_JSON"; printf '}\n'; }
-fh_add_rule(){ path=$1; mode=${2:-global}; packages=${3:-}; until=${4:-}; fh_valid_path "$path" || { fh_json_error INVALID_PATH 'Path is unsafe or not absolute'; return 1; }; [ -e "$path" ] || { fh_json_error PATH_NOT_FOUND 'Path does not exist'; return 1; }; case "$mode" in global|app_specific|temporary) ;; *) fh_json_error INVALID_MODE 'Mode must be global, app_specific, or temporary'; return 1;; esac; [ "$mode" != app_specific ] || [ -n "$packages" ] || { fh_json_error INVALID_PACKAGES 'App-specific rules require packages'; return 1; }; fh_valid_packages "$packages" || { fh_json_error INVALID_PACKAGES 'Invalid package list'; return 1; }; fh_lock || { fh_json_error BUSY 'Configuration is busy'; return 1; }; grep -Fq "|$path|" "$FH_RULES" && { fh_unlock; fh_json_error DUPLICATE_RULE 'Path already has a rule'; return 1; }; type=$(fh_exists_type "$path"); now=$(fh_now); id=$(fh_id); printf '%s|%s|%s|1|%s|%s|%s|%s|%s\n' "$id" "$path" "$type" "$mode" "$packages" "$now" "$now" "$until" >> "$FH_RULES"; fh_write_json; fh_unlock; fh_log INFO "Added rule $id: $path"; fh_json_ok 'Rule created' "{\"id\":\"$id\"}"; fh_reconcile "$id"; }
-fh_set_enabled(){ id=$1; val=$2; case "$id" in *[!0-9]*|'') fh_json_error INVALID_ID 'Invalid ID'; return 1;; esac; fh_lock || return 1; awk -F'|' -v OFS='|' -v id="$id" -v v="$val" -v now="$(fh_now)" '$1==id {$4=v;$8=now} {print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES"; fh_write_json; fh_unlock; fh_reconcile "$id"; fh_json_ok 'Rule updated'; }
-fh_delete_rule(){ id=$1; fh_unmount_id "$id"; fh_lock || return 1; awk -F'|' -v id="$id" '$1!=id {print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES"; fh_write_json; fh_unlock; fh_json_ok 'Rule deleted'; }
-fh_update_rule(){ id=$1; path=$2; mode=${3:-global}; packages=${4:-}; until=${5:-}; case "$id" in *[!0-9]*|'') fh_json_error INVALID_ID 'Invalid ID'; return 1;; esac; fh_valid_path "$path" && [ -e "$path" ] || { fh_json_error INVALID_PATH 'Path is unsafe or does not exist'; return 1; }; case "$mode" in global|app_specific|temporary) ;; *) fh_json_error INVALID_MODE 'Invalid mode'; return 1;; esac; fh_valid_packages "$packages" || { fh_json_error INVALID_PACKAGES 'Invalid packages'; return 1; }; type=$(fh_exists_type "$path"); fh_lock || { fh_json_error BUSY 'Configuration is busy'; return 1; }; awk -F'|' -v OFS='|' -v id="$id" -v p="$path" -v t="$type" -v m="$mode" -v pk="$packages" -v u="$until" -v now="$(fh_now)" '$1==id {$2=p;$3=t;$5=m;$6=pk;$8=now;$9=u} {print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES"; fh_write_json; fh_unlock; fh_reconcile "$id"; fh_json_ok 'Rule updated'; }
-fh_import(){ src=$1; [ -f "$src" ] || { fh_json_error NOT_FOUND 'Import file not found'; return 1; }; cp "$FH_RULES" "$FH_BASE/backup/rules-$(date +%s).db"; cp "$src" "$FH_RULES"; fh_write_json; fh_reconcile all; fh_json_ok 'Rules imported'; }
+FH_CONFIG=$FH_BASE/config
+FH_RUNTIME=$FH_BASE/runtime
+FH_LOGDIR=$FH_BASE/logs
+FH_RULES=$FH_CONFIG/rules.db
+FH_LOG=$FH_LOGDIR/module.log
+FH_MOUNTS=$FH_RUNTIME/mounts.db
+FH_LOCK=$FH_RUNTIME/operation.flock
+FH_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+FH_HEADER='#folderhide-v1|id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until'
+
+fh_now(){ date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+fh_log(){
+  printf '%s [%s] %s\n' "$(fh_now)" "$1" "$2" >> "$FH_LOG"
+  if [ "$(wc -c < "$FH_LOG")" -gt 262144 ]; then
+    tail -n 1200 "$FH_LOG" > "$FH_LOG.tmp" && mv "$FH_LOG.tmp" "$FH_LOG"
+  fi
+  return 0
+}
+fh_escape(){
+  # Read arbitrary UTF-8 as lines, escaping every JSON control character.
+  LC_ALL=C awk 'BEGIN{ORS="";for(i=1;i<32;i++)c[sprintf("%c",i)]=sprintf("\\u%04x",i)}
+    {if(NR>1)printf "\\n";for(i=1;i<=length($0);i++){x=substr($0,i,1);if(x=="\\")printf "\\\\";else if(x=="\"")printf "\\\"";else if(x in c)printf "%s",c[x];else printf "%s",x}}'
+}
+fh_json_ok(){ fh_json_data=${2:-'{}'}; printf '{"success":true,"message":"%s","data":%s}\n' "$(printf %s "$1" | fh_escape)" "$fh_json_data"; }
+fh_json_error(){ printf '{"success":false,"error":{"code":"%s","message":"%s"}}\n' "$1" "$(printf %s "$2" | fh_escape)"; return 1; }
+fh_bootstrap(){
+  umask 077
+  mkdir -p "$FH_CONFIG" "$FH_RUNTIME" "$FH_LOGDIR" "$FH_BASE/backup" || return 1
+  [ -f "$FH_RULES" ] || printf '%s\n' "$FH_HEADER" > "$FH_RULES"
+  touch "$FH_MOUNTS" "$FH_LOG" "$FH_RUNTIME/ownership.db"
+  chmod 0700 "$FH_BASE" "$FH_CONFIG" "$FH_RUNTIME" "$FH_LOGDIR" "$FH_BASE/backup" || return 1
+  chmod 0600 "$FH_RULES" "$FH_MOUNTS" "$FH_LOG" "$FH_RUNTIME/ownership.db" || return 1
+  [ -n "$FH_BOOT_ID" ] || return 1
+  # Recovery must remain available even if the rule database is corrupt.
+  case "${1:-}" in safe-on|logs|clear-logs|export|import) return 0;; esac
+  fh_database_shape "$FH_RULES"
+}
+fh_database_shape(){
+  awk -F'|' 'NR==1{if($0!="#folderhide-v1|id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until" && $0!="#id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until")exit 1;next}
+    NF!=9 || $1!~/^[0-9]+$/ || length($1)>15 || $4!~/^[01]$/ || ($3!="file" && $3!="directory") || ($5!="global" && $5!="temporary" && $5!="app_specific") || $6!~/^[A-Za-z0-9_.,]*$/ || $7!~/^[0-9TZ:-]+$/ || $8!~/^[0-9TZ:-]+$/ || ($9!="" && ($9!~/^[0-9]+$/ || length($9)>10)) {exit 1}
+    seen[$1]++ {exit 1} END{if(NR==0)exit 1}' "$1"
+}
+fh_lock(){
+  # Kernel flock is atomic, crash-safe and released on reboot; shell PID/dir locks
+  # cannot safely compare-and-delete stale owners when multiple waiters race.
+  command -v flock >/dev/null 2>&1 || return 1
+  exec 9> "$FH_LOCK" || return 1
+  fh_lock_wait=0
+  while ! flock -x -n 9; do
+    fh_lock_wait=$((fh_lock_wait+1))
+    [ "$fh_lock_wait" -lt 100 ] || { exec 9>&-; return 1; }
+    sleep 0.1
+  done
+  trap 'fh_unlock' 0
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+fh_unlock(){ flock -u 9; exec 9>&-; trap - 0 INT TERM; }
+
+fh_valid_id(){ case "$1" in ''|*[!0-9]*) return 1;; esac; [ "${#1}" -le 15 ]; }
+fh_valid_path(){
+  # Only mask descendants of user storage / test scratch, never a storage root.
+  # Resolve symlinks to prevent redirecting a seemingly safe path onto /data/adb.
+  case "$1" in ''|*'|'*|*'
+'*|*'\'*|*/../*|*/./*|*/..|*/.|*//*|*/) return 1;; esac
+  printf %s "$1" | LC_ALL=C grep -q '[[:cntrl:]]' && return 1
+  FH_RESOLVED=$(readlink -f "$1" 2>/dev/null) || return 1
+  case "$FH_RESOLVED" in
+    /storage/emulated/*/*)
+      fh_relative=${FH_RESOLVED#/storage/emulated/}; fh_user=${fh_relative%%/*}
+      case "$fh_user" in ''|*[!0-9]*) return 1;; esac;;
+    /data/media/*/*)
+      fh_relative=${FH_RESOLVED#/data/media/}; fh_user=${fh_relative%%/*}
+      case "$fh_user" in ''|*[!0-9]*) return 1;; esac;;
+    /data/local/tmp/*) ;;
+    *) return 1;;
+  esac
+  [ -f "$FH_RESOLVED" ] || [ -d "$FH_RESOLVED" ] || return 1
+  [ ! -L "$FH_RESOLVED" ]
+}
+fh_validate_rule(){
+  fh_valid_path "$1" || { fh_json_error INVALID_PATH 'Only existing files/directories below user storage or /data/local/tmp are supported; roots, control characters and unsafe symlinks are rejected'; return 1; }
+  case "$2" in global) [ -z "$3" ] || { fh_json_error INVALID_EXPIRY 'Global rules cannot have an expiry'; return 1; };;
+    temporary)
+      case "$3" in ''|*[!0-9]*) fh_json_error INVALID_EXPIRY 'Temporary rules require a future Unix timestamp'; return 1;; esac
+      [ "${#3}" -le 10 ] && [ "$3" -gt "$(date +%s)" ] || { fh_json_error INVALID_EXPIRY 'Expiry must be in the future'; return 1; };;
+    app_specific) fh_json_error UNSUPPORTED_MODE 'Per-app hiding is not implemented; no Zygisk companion is bundled'; return 1;;
+    *) fh_json_error INVALID_MODE 'Use global or temporary'; return 1;;
+  esac
+}
+fh_find(){ awk -F'|' -v id="$1" '$1==id {found=1;print;exit} END{if(!found)exit 1}' "$FH_RULES"; }
+fh_require_id(){ fh_valid_id "$1" && fh_find "$1" >/dev/null || { fh_json_error NOT_FOUND 'Rule does not exist'; return 1; }; }
+fh_next_id(){ awk -F'|' 'BEGIN{n=0} $1!~/^#/ && $1+0>n {n=$1+0} END{printf "%.0f\n",n+1}' "$FH_RULES"; }
+fh_list_rules(){
+  printf '{"success":true,"data":['; fh_first=1
+  while IFS='|' read -r fh_id fh_path fh_type fh_enabled fh_mode fh_packages fh_created fh_updated fh_until; do
+    case "$fh_id" in ''|\#*) continue;; esac
+    [ "$fh_first" = 1 ] || printf ','; fh_first=0
+    printf '{"id":"%s","path":"%s","type":"%s","enabled":%s,"mode":"%s","packages":[],"created_at":"%s","updated_at":"%s","temporary_until":"%s","mounted":%s}' \
+      "$fh_id" "$(printf %s "$fh_path" | fh_escape)" "$fh_type" "$fh_enabled" "$fh_mode" "$fh_created" "$fh_updated" "$fh_until" "$(fh_is_mounted "$fh_id" && echo true || echo false)"
+  done < "$FH_RULES"
+  printf ']}\n'
+}
+fh_result(){
+  if [ "$1" = 0 ]; then
+    fh_json_ok "$2" "{\"id\":\"${3:-}\",\"safe_mode\":$([ -e "$FH_BASE/disable" ] && echo true || echo false)}"
+  else
+    printf '{"success":false,"error":{"code":"APPLY_FAILED","message":"Configuration was saved, but a mount/unmount failed. Check logs; do not add the rule again."},"data":{"saved":true,"id":"%s"}}\n' "${3:-}"
+    return 1
+  fi
+}
+fh_add_rule(){
+  fh_path=$1; fh_mode=${2:-global}; fh_packages=${3:-}; fh_until=${4:-}
+  [ -z "$fh_packages" ] || { fh_json_error UNSUPPORTED_MODE 'Package lists are not supported'; return 1; }
+  fh_validate_rule "$fh_path" "$fh_mode" "$fh_until" || return 1
+  fh_path=$FH_RESOLVED
+  awk -F'|' -v p="$fh_path" '$2==p {found=1} END{exit !found}' "$FH_RULES" && { fh_json_error DUPLICATE_RULE 'Path already has a rule'; return 1; }
+  # Parent/child masks interfere with restoration and ownership. Reject both orders.
+  fh_overlap "$fh_path" '' && { fh_json_error OVERLAPPING_RULE 'Parent or child path already has a rule'; return 1; }
+  fh_id=$(fh_next_id); fh_valid_id "$fh_id" || { fh_json_error ID_EXHAUSTED 'Rule ID space exhausted'; return 1; }; fh_time=$(fh_now); fh_type=directory; [ -f "$fh_path" ] && fh_type=file
+  cp "$FH_RULES" "$FH_RULES.tmp" && printf '%s|%s|%s|1|%s||%s|%s|%s\n' "$fh_id" "$fh_path" "$fh_type" "$fh_mode" "$fh_time" "$fh_time" "$fh_until" >> "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES" || return 1
+  fh_reconcile "$fh_id"; fh_rc=$?; fh_result "$fh_rc" 'Rule saved' "$fh_id"
+}
+fh_overlap(){ awk -F'|' -v p="$1" -v id="$2" '$1!~/^#/ && $1!=id && (index($2,p"/")==1 || index(p,$2"/")==1){found=1} END{exit !found}' "$FH_RULES"; }
+fh_set_enabled(){
+  fh_require_id "$1" || return 1
+  awk -F'|' -v OFS='|' -v id="$1" -v val="$2" -v now="$(fh_now)" '$1==id{$4=val;$8=now}{print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES" || return 1
+  fh_reconcile "$1"; fh_rc=$?; fh_result "$fh_rc" 'Rule updated' "$1"
+}
+fh_delete_rule(){
+  fh_require_id "$1" || return 1
+  fh_unmount_rule_scopes "$1" || { fh_json_error UNMOUNT_FAILED 'Rule retained because its mount could not be removed'; return 1; }
+  awk -F'|' -v id="$1" '$1!=id{print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES" || return 1
+  fh_json_ok 'Rule deleted'
+}
+fh_update_rule(){
+  fh_require_id "$1" || return 1
+  [ -z "${4:-}" ] || { fh_json_error UNSUPPORTED_MODE 'Package lists are not supported'; return 1; }
+  fh_validate_rule "$2" "${3:-global}" "${5:-}" || return 1
+  fh_new_path=$FH_RESOLVED
+  awk -F'|' -v id="$1" -v p="$fh_new_path" '$1!=id && $2==p{found=1} END{exit !found}' "$FH_RULES" && { fh_json_error DUPLICATE_RULE 'Path already has a rule'; return 1; }
+  fh_overlap "$fh_new_path" "$1" && { fh_json_error OVERLAPPING_RULE 'Parent or child path already has a rule'; return 1; }
+  fh_unmount_rule_scopes "$1" || { fh_json_error UNMOUNT_FAILED 'Rule was not changed because unmount failed'; return 1; }
+  fh_new_type=directory; [ -f "$fh_new_path" ] && fh_new_type=file
+  # Pass path via ENVIRON: awk -v would interpret backslash escapes in user data.
+  FH_NEW_PATH=$fh_new_path awk -F'|' -v OFS='|' -v id="$1" -v t="$fh_new_type" -v m="${3:-global}" -v u="${5:-}" -v now="$(fh_now)" '$1==id{$2=ENVIRON["FH_NEW_PATH"];$3=t;$5=m;$6="";$8=now;$9=u}{print}' "$FH_RULES" > "$FH_RULES.tmp" && mv "$FH_RULES.tmp" "$FH_RULES" || return 1
+  fh_reconcile "$1"; fh_rc=$?; fh_result "$fh_rc" 'Rule updated' "$1"
+}
+fh_import(){
+  # Import the same .db format that export emits, never copy unchecked input into live state.
+  [ -f "$1" ] && [ "$(wc -c < "$1")" -le 1048576 ] || { fh_json_error INVALID_IMPORT 'Import requires a database file up to 1 MiB'; return 1; }
+  cp "$1" "$FH_RUNTIME/import.db" || return 1
+  if ! awk -F'|' 'NR==1{if($0!="#folderhide-v1|id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until" && $0!="#id|path|type|enabled|mode|packages|created_at|updated_at|temporary_until")exit 1;next}
+    NF!=9 || $1!~/^[0-9]+$/ || length($1)>15 || $4!~/^[01]$/ || ($3!="file" && $3!="directory") || ($5!="global" && $5!="temporary") || $6!="" || ($5=="global" && $9!="") || ($5=="temporary" && ($9!~/^[0-9]+$/ || length($9)>10)) || $7!~/^[0-9TZ:-]+$/ || $8!~/^[0-9TZ:-]+$/ {exit 1}
+    seen[$1]++ || paths[$2]++ {exit 1}
+    {for(p in paths)if(p!=$2 && (index(p,$2"/")==1 || index($2,p"/")==1))exit 1} END{if(NR==0)exit 1}' "$FH_RUNTIME/import.db"; then
+    fh_json_error INVALID_IMPORT 'Invalid, duplicate, overlapping or unsupported database entries'; return 1
+  fi
+  while IFS='|' read -r i p t e m pk c u x; do
+    case "$i" in \#*) continue;; esac
+    fh_valid_path "$p" && [ "$p" = "$FH_RESOLVED" ] || { fh_json_error INVALID_IMPORT 'Import contains an unsafe or missing path'; return 1; }
+    actual=directory; [ -f "$p" ] && actual=file
+    [ "$t" = "$actual" ] || { fh_json_error INVALID_IMPORT 'Stored type does not match path'; return 1; }
+  done < "$FH_RUNTIME/import.db"
+  cp "$FH_RULES" "$FH_BASE/backup/rules-$(date +%s)-$$.db" || return 1
+  fh_unmount_all_scopes || { fh_json_error UNMOUNT_FAILED 'Import not committed because unmount failed'; return 1; }
+  mv "$FH_RUNTIME/import.db" "$FH_RULES" || return 1
+  fh_reconcile all; fh_rc=$?; fh_result "$fh_rc" 'Rules imported'
+}
 . "$MODDIR/scripts/mount.sh"
-. "$MODDIR/scripts/apps.sh"
-fh_status(){ enabled=$(awk -F'|' '$1!~/^#/ && $4==1 {n++} END{print n+0}' "$FH_RULES"); mounted=0; [ -f "$FH_MOUNTS" ] && mounted=$(awk 'END{print NR+0}' "$FH_MOUNTS"); printf '{"success":true,"data":{"enabled_rules":%s,"total_rules":%s,"mounted_rules":%s,"version":"1.0.0","android":"%s","selinux":"%s","safe_mode":%s}}\n' "$enabled" "$(awk 'END{print NR-1}' "$FH_RULES")" "$mounted" "$(getprop ro.build.version.release 2>/dev/null)" "$(getenforce 2>/dev/null || echo unknown)" "$([ -e "$FH_BASE/disable" ] && echo true || echo false)"; }
+. "$MODDIR/scripts/namespaces.sh"
+fh_status(){
+  fh_count=0; fh_mounted=0
+  while IFS='|' read -r i p t e rest; do
+    case "$i" in ''|\#*) continue;; esac
+    fh_count=$((fh_count+1)); fh_is_mounted "$i" && fh_mounted=$((fh_mounted+1))
+  done < "$FH_RULES"
+  fh_enabled=$(awk -F'|' '$1!~/^#/ && $4==1{n++}END{print n+0}' "$FH_RULES")
+  fh_version=$(sed -n 's/^version=//p' "$MODDIR/module.prop")
+  printf '{"success":true,"data":{"enabled_rules":%s,"total_rules":%s,"mounted_rules":%s,"version":"%s","android":"%s","selinux":"%s","safe_mode":%s,"app_specific_supported":false,"visibility_scope":"system_and_observed_app_namespaces","service_running":%s,"namespace_report":%s}}\n' \
+    "$fh_enabled" "$fh_count" "$fh_mounted" "$fh_version" "$(getprop ro.build.version.release 2>/dev/null | fh_escape)" "$( (getenforce 2>/dev/null || echo unknown) | fh_escape)" "$([ -e "$FH_BASE/disable" ] && echo true || echo false)" "$(fh_service_alive && echo true || echo false)" "$(cat "$FH_RUNTIME/namespaces.json" 2>/dev/null || printf '{"observed":0,"verified":0,"failed":0,"pending":0}')"
+}
+fh_service_alive(){
+  fh_service_pid=$(cat "$FH_RUNTIME/service.pid" 2>/dev/null)
+  case "$fh_service_pid" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$fh_service_pid" 2>/dev/null && tr '\000' ' ' < "/proc/$fh_service_pid/cmdline" 2>/dev/null | grep -Fq "$MODDIR/service.sh"
+}

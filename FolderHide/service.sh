@@ -1,7 +1,46 @@
 #!/system/bin/sh
+# WebUI/CLI calls may not inherit the manager's standalone BusyBox shell.
+# Use only the manager's installed root-owned binary; never download binaries.
+if [ "${FH_BUSYBOX_ACTIVE:-}" != "$(readlink /proc/$$/exe 2>/dev/null)" ] || [ "${ASH_STANDALONE:-}" != 1 ]; then
+  for fh_busybox in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox; do
+    if [ -x "$fh_busybox" ]; then
+      fh_busybox=$(readlink -f "$fh_busybox") || exit 1
+      export FH_BUSYBOX_ACTIVE="$fh_busybox" ASH_STANDALONE=1
+      exec "$fh_busybox" sh "$0" "$@"
+    fi
+  done
+fi
 MODDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$MODDIR/scripts/core.sh"
-fh_bootstrap
-[ -e "$FH_BASE/disable" ] && { fh_log WARN 'Safe mode is enabled; rules skipped'; exit 0; }
-# Avoid blocking boot. Android framework/storage are allowed to settle before mounts.
-(sleep 15; fh_reconcile all) >/dev/null 2>&1 &
+[ "$(id -u)" = 0 ] || exit 1
+if [ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]; then
+  [ "${FH_NAMESPACE_ATTEMPT:-}" != 1 ] || exit 1
+  export FH_NAMESPACE_ATTEMPT=1
+  exec nsenter -t 1 -m -- sh "$MODDIR/service.sh" "$@"
+fi
+fh_bootstrap || exit 1
+if [ "${1:-}" != --worker ]; then
+  fh_service_alive && exit 0
+  (sh "$MODDIR/service.sh" --worker </dev/null >/dev/null 2>&1 &)
+  exit 0
+fi
+# Serialize singleton creation with actions; a second worker exits harmlessly.
+fh_lock || exit 1
+if fh_service_alive; then fh_unlock; exit 0; fi
+printf '%s\n' "$$" > "$FH_RUNTIME/service.pid"
+fh_unlock
+trap 'rm -f "$FH_RUNTIME/service.pid"; exit 0' INT TERM
+# Storage can be credential encrypted. Missing paths are retried after unlock,
+# not silently abandoned after an arbitrary one-shot 15-second boot delay.
+while :; do
+  if [ -e "$MODDIR/disable" ] || [ -e "$MODDIR/remove" ]; then
+    if fh_lock; then fh_unmount_all_scopes; fh_unlock; fi
+    rm -f "$FH_RUNTIME/service.pid"; exit 0
+  fi
+  if fh_lock; then
+    # Reconciliation is idempotent: healthy mounts are never unmounted/remounted.
+    fh_reconcile all
+    fh_unlock
+  fi
+  sleep 5
+done
