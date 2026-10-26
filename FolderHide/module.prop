@@ -1,6 +1,6 @@
 id=folderhide
 name=FolderHide
-version=1.2.0
-versionCode=120
+version=1.2.1
+versionCode=121
 author=FolderHide contributors
 description=Mount-based empty-content masks, not root hiding. App visibility requires device verification (Android 10+).

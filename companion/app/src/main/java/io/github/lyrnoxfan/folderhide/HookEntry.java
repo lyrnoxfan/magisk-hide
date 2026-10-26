@@ -53,11 +53,16 @@ public final class HookEntry implements IXposedHookLoadPackage {
   });
  }
  private static boolean hidden(String raw){
-  if(raw==null||BUSY.get())return false;BUSY.set(true);
+  List<PathPolicy.Rule> current=rules;
+  if(raw==null||current.isEmpty()||BUSY.get())return false;
+  BUSY.set(true);
   try{
-   File f=new File(raw);String absolute=f.getAbsolutePath();
-   if(PathPolicy.hidden(rules,absolute))return true;
-   try{return PathPolicy.hidden(rules,f.getCanonicalPath());}catch(IOException e){return false;}
+   File f=null;String absolute=raw;
+   if(!raw.startsWith("/")){f=new File(raw);absolute=f.getAbsolutePath();}
+   // Reject unrelated private-app/system paths before normalization or filesystem resolution.
+   if(!PathPolicy.mayMatch(current,absolute))return false;
+   if(PathPolicy.hidden(current,absolute))return true;
+   try{if(f==null)f=new File(raw);return PathPolicy.hidden(current,f.getCanonicalPath());}catch(IOException e){return false;}
   }finally{BUSY.set(false);}
  }
  private static String path(Object o){if(o instanceof File)return((File)o).getPath();if(o instanceof String)return(String)o;if(o instanceof Path)return o.toString();return null;}
@@ -108,7 +113,7 @@ public final class HookEntry implements IXposedHookLoadPackage {
   }
   // Android's Os façade covers NIO and java.io paths that pass through libcore.
   XC_MethodHook os=new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p){if(hiddenArgument(p.args)){hit();p.setThrowable(new ErrnoException(p.method.getName(),OsConstants.ENOENT));}}};
-  for(String cls:new String[]{"libcore.io.Linux","libcore.io.BlockGuardOs"})try{Class<?> c=XposedHelpers.findClass(cls,null);for(String m:new String[]{"open","access","stat","lstat","readlink","realpath","mkdir","remove","unlink","rename"})javaHooks+=XposedBridge.hookAllMethods(c,m,os).size();}catch(Throwable t){log("optional libcore hooks unavailable: "+cls);}
+  for(String cls:new String[]{"libcore.io.Linux"})try{Class<?> c=XposedHelpers.findClass(cls,null);for(String m:new String[]{"open","access","stat","lstat","readlink","realpath","mkdir","remove","unlink","rename"})javaHooks+=XposedBridge.hookAllMethods(c,m,os).size();}catch(Throwable t){log("optional libcore hooks unavailable: "+cls);}
   log("Java hooks installed="+javaHooks+"; applies after Application.attach, restart all target processes after edits");
  }
 }

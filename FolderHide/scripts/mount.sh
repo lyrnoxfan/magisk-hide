@@ -126,7 +126,7 @@ fh_reconcile(){
     fh_reconcile_rc=$?
     case "$fh_reconcile_rc" in 0) ;; 3) fh_reconcile_pending=1;; *) fh_reconcile_failed=1;; esac
   done < "$FH_RULES"
-  if [ "${FH_NAMESPACE_WORKER:-}" != 1 ]; then fh_sync_namespaces reconcile || fh_reconcile_failed=1; fi
+  if [ "${FH_NAMESPACE_WORKER:-}" != 1 ] && [ "${FH_SKIP_NAMESPACE_SCAN:-0}" != 1 ]; then fh_sync_namespaces reconcile || fh_reconcile_failed=1; fi
   [ "$fh_reconcile_failed" = 0 ] || return 1
   [ "$fh_reconcile_pending" = 0 ] || return 3
   return 0

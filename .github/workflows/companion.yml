@@ -20,6 +20,8 @@ jobs:
       - run: ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug :app:testDebugUnitTest :app:lintRelease :app:assembleDebugAndroidTest :fixture:assembleDebug :fixture:assembleSelectedDebugAndroidTest :fixture:assembleControlDebugAndroidTest
         working-directory: companion
       - run: bash tests/native_view.sh
+      - run: bash tests/native_perf.sh
+      - run: python3 tests/test_namespace_budget.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

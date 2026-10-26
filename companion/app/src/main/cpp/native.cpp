@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifndef FH_HOST
@@ -24,7 +25,10 @@ struct Rule { std::string path; bool directory; };
 std::shared_ptr<const std::vector<Rule>> snapshot=std::make_shared<const std::vector<Rule>>();
 thread_local bool inside=false;
 std::atomic<long> hits{0};
+std::atomic<long> resolution_calls{0};
 int installed=0;
+std::mutex dirs_mutex;
+std::unordered_map<DIR*,std::string> dir_paths;
 std::string normalize(const std::string& path) {
  if(path.empty()||path[0]!='/')return "";
  std::vector<std::string> parts;size_t start=1;
@@ -32,17 +36,37 @@ std::string normalize(const std::string& path) {
  std::string out;for(const auto& part:parts)out+="/"+part;if(out.empty())out="/";
  if(out=="/sdcard"||out.rfind("/sdcard/",0)==0)out="/storage/emulated/0"+out.substr(7);
  if(out=="/storage/self/primary"||out.rfind("/storage/self/primary/",0)==0)out="/storage/emulated/0"+out.substr(21);
+ std::vector<std::string> seg;size_t at=1;while(at<=out.size()){size_t end=out.find('/',at);if(end==std::string::npos)end=out.size();if(end>at)seg.push_back(out.substr(at,end-at));at=end+1;}
+ auto suffix=[&](size_t from){std::string tail;for(size_t i=from;i<seg.size();++i)tail+="/"+seg[i];return tail;};
+ if(seg.size()>=4&&seg[0]=="mnt"&&seg[1]=="user"&&seg[3]=="primary")out="/storage/emulated/"+seg[2]+suffix(4);
+ else if(seg.size()>=5&&seg[0]=="mnt"&&seg[1]=="runtime"&&(seg[2]=="default"||seg[2]=="read"||seg[2]=="write")&&seg[3]=="emulated")out="/storage/emulated/"+seg[4]+suffix(5);
+ else if(seg.size()>=5&&seg[0]=="mnt"&&seg[1]=="pass_through"&&seg[3]=="emulated")out="/storage/emulated/"+seg[4]+suffix(5);
+ else if(seg.size()>=3&&seg[0]=="data"&&seg[1]=="media")out="/storage/emulated/"+seg[2]+suffix(3);
  return out;
 }
-bool matches(const std::vector<Rule>& rules,const std::string& raw){auto p=normalize(raw);for(const auto&r:rules)if(p==r.path||(r.directory&&p.size()>r.path.size()&&p.compare(0,r.path.size(),r.path)==0&&p[r.path.size()]=='/'))return true;return false;}
+bool matchesNormalized(const std::vector<Rule>& rules,const std::string& p){for(const auto&r:rules)if(p==r.path||(r.directory&&p.size()>r.path.size()&&p.compare(0,r.path.size(),r.path)==0&&p[r.path.size()]=='/'))return true;return false;}
+bool matches(const std::vector<Rule>& rules,const std::string& raw){return matchesNormalized(rules,normalize(raw));}
+bool mayMatch(const std::vector<Rule>& rules,const std::string& raw){
+ if(rules.empty()||raw.empty()||raw[0]!='/')return false;
+ // Preserve symlink checks throughout supported storage roots, not private app/system trees.
+ if(raw.rfind("/storage/",0)==0||raw=="/sdcard"||raw.rfind("/sdcard/",0)==0||raw.rfind("/mnt/user/",0)==0||raw.rfind("/mnt/runtime/",0)==0||raw.rfind("/mnt/pass_through/",0)==0||raw.rfind("/data/media/",0)==0||raw.rfind("/data/local/tmp/",0)==0)return true;
+#ifdef FH_HOST
+ // Host fixtures use mktemp paths, which Android's rule validator never admits.
+ auto p=normalize(raw);for(const auto&r:rules){auto parent=r.path.substr(0,r.path.find_last_of('/'));if(p==parent||p.rfind(parent+"/",0)==0||r.path.rfind(p+"/",0)==0)return true;}
+#endif
+ return false;
+}
 std::string fdPath(int fd){char name[64],buf[4097];snprintf(name,sizeof(name),"/proc/self/fd/%d",fd);ssize_t n=readlink(name,buf,sizeof(buf)-1);return n>0?std::string(buf,static_cast<size_t>(n)):"";}
 std::string absolute(int fd,const char* p){if(!p||!*p)return "";if(p[0]=='/')return p;char cwd[4097];std::string base=fd==AT_FDCWD?(getcwd(cwd,sizeof(cwd))?cwd:""):fdPath(fd);return base.empty()?"":base+"/"+p;}
 bool hidden(int fd,const char* path){
- if(inside||!path)return false;int saved=errno;inside=true;bool result=false;
- auto current=std::atomic_load(&snapshot);auto full=absolute(fd,path);
- if(!full.empty()){
+ if(inside||!path)return false;auto current=std::atomic_load(&snapshot);if(current->empty())return false;
+ int saved=errno;inside=true;bool result=false;
+ auto full=absolute(fd,path);
+ // Most calls target private app/system paths. Reject those before allocating path
+ // components or asking the filesystem to canonicalize anything.
+ if(!full.empty()&&mayMatch(*current,full)){
   result=matches(*current,full);
-  if(!result){char resolved[4097];if(realpath(full.c_str(),resolved))result=matches(*current,resolved);}
+  if(!result){char resolved[4097];resolution_calls.fetch_add(1);if(realpath(full.c_str(),resolved))result=matches(*current,resolved);}
  }
  inside=false;errno=saved;if(result && hits.fetch_add(1)==0){
 #ifndef FH_HOST
@@ -63,6 +87,7 @@ int(*orig_fstatat)(int,const char*,struct stat*,int)=nullptr;
 DIR*(*orig_opendir)(const char*)=nullptr;
 struct dirent*(*orig_readdir)(DIR*)=nullptr;
 struct dirent64*(*orig_readdir64)(DIR*)=nullptr;
+int(*orig_closedir)(DIR*)=nullptr;
 bool needsMode(int flags){return (flags&O_CREAT)!=0
 #ifdef O_TMPFILE
  || (flags&O_TMPFILE)==O_TMPFILE
@@ -82,9 +107,11 @@ int h_faccessat(int fd,const char*p,int m,int f){if(hidden(fd,p)){errno=ENOENT;r
 int h_stat(const char*p,struct stat*s){if(hidden(AT_FDCWD,p)){errno=ENOENT;return -1;}return orig_stat(p,s);}
 int h_lstat(const char*p,struct stat*s){if(hidden(AT_FDCWD,p)){errno=ENOENT;return -1;}return orig_lstat(p,s);}
 int h_fstatat(int fd,const char*p,struct stat*s,int f){if(hidden(fd,p)){errno=ENOENT;return -1;}return orig_fstatat(fd,p,s,f);}
-DIR* h_opendir(const char*p){if(hidden(AT_FDCWD,p)){errno=ENOENT;return nullptr;}return orig_opendir(p);}
-struct dirent* h_readdir(DIR*d){struct dirent*e;while((e=orig_readdir(d))){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,"..")||!hidden(dirfd(d),e->d_name))break;}return e;}
-struct dirent64* h_readdir64(DIR*d){struct dirent64*e;while((e=orig_readdir64(d))){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,"..")||!hidden(dirfd(d),e->d_name))break;}return e;}
+DIR* h_opendir(const char*p){if(inside)return orig_opendir(p);if(hidden(AT_FDCWD,p)){errno=ENOENT;return nullptr;}DIR*d=orig_opendir(p);if(d&&!std::atomic_load(&snapshot)->empty()){int saved=errno;inside=true;auto base=absolute(AT_FDCWD,p);char resolved[4097];if(!base.empty()){resolution_calls.fetch_add(1);if(realpath(base.c_str(),resolved)){std::lock_guard<std::mutex> lock(dirs_mutex);dir_paths[d]=normalize(resolved);}}inside=false;errno=saved;}return d;}
+std::string childPath(DIR*d,const char*name){std::lock_guard<std::mutex> lock(dirs_mutex);auto it=dir_paths.find(d);return it==dir_paths.end()?std::string():it->second+"/"+name;}
+struct dirent* h_readdir(DIR*d){if(inside||std::atomic_load(&snapshot)->empty())return orig_readdir(d);struct dirent*e;while((e=orig_readdir(d))){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))break;auto base=childPath(d,e->d_name);if(base.empty() || e->d_type==DT_LNK || e->d_type==DT_UNKNOWN ? !hidden(dirfd(d),e->d_name):!matchesNormalized(*std::atomic_load(&snapshot),base))break;}if(!e){std::lock_guard<std::mutex> lock(dirs_mutex);dir_paths.erase(d);}return e;}
+struct dirent64* h_readdir64(DIR*d){if(inside||std::atomic_load(&snapshot)->empty())return orig_readdir64(d);struct dirent64*e;while((e=orig_readdir64(d))){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))break;auto base=childPath(d,e->d_name);if(base.empty() || e->d_type==DT_LNK || e->d_type==DT_UNKNOWN ? !hidden(dirfd(d),e->d_name):!matchesNormalized(*std::atomic_load(&snapshot),base))break;}if(!e){std::lock_guard<std::mutex> lock(dirs_mutex);dir_paths.erase(d);}return e;}
+int h_closedir(DIR*d){{std::lock_guard<std::mutex> lock(dirs_mutex);dir_paths.erase(d);}return orig_closedir(d);}
 using Hook=int(*)(void*,void*,void**);
 [[maybe_unused]] void install(Hook hook){
  std::set<void*> addresses;
@@ -94,7 +121,7 @@ using Hook=int(*)(void*,void*,void**);
  INSTALL("__open_2",h_open2,orig_open2);INSTALL("__openat_2",h_openat2,orig_openat2);
  INSTALL("fopen",h_fopen,orig_fopen);INSTALL("access",h_access,orig_access);INSTALL("faccessat",h_faccessat,orig_faccessat);
  INSTALL("stat",h_stat,orig_stat);INSTALL("lstat",h_lstat,orig_lstat);INSTALL("fstatat",h_fstatat,orig_fstatat);
- INSTALL("opendir",h_opendir,orig_opendir);INSTALL("readdir",h_readdir,orig_readdir);INSTALL("readdir64",h_readdir64,orig_readdir64);
+ INSTALL("opendir",h_opendir,orig_opendir);INSTALL("readdir",h_readdir,orig_readdir);INSTALL("readdir64",h_readdir64,orig_readdir64);INSTALL("closedir",h_closedir,orig_closedir);
  #undef INSTALL
 }
 }
@@ -118,6 +145,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_lyrnoxfan_folderhide_HookEntry
 #else
 // Host-only forwarding exports exercise the same wrappers on real files. This is NOT LSPosed hook validation.
 extern "C" void fh_test_configure(const char*path,int directory){std::vector<Rule> r;if(path&&*path)r.push_back({normalize(path),directory!=0});std::atomic_store(&snapshot,std::make_shared<const std::vector<Rule>>(std::move(r)));}
+extern "C" long fh_test_resolution_calls(){return resolution_calls.load();}
+extern "C" void fh_test_reset_resolution_calls(){resolution_calls.store(0);}
 #define FORWARD_OPEN(SYM,FN,ORIG) extern "C" int SYM(const char*p,int f,...){if(!ORIG)ORIG=reinterpret_cast<Open>(dlsym(RTLD_NEXT,#SYM));mode_t m=0;if(needsMode(f)){va_list a;va_start(a,f);m=static_cast<mode_t>(va_arg(a,int));va_end(a);}return FN(p,f,m);}
 #define FORWARD_OPENAT(SYM,FN,ORIG) extern "C" int SYM(int fd,const char*p,int f,...){if(!ORIG)ORIG=reinterpret_cast<OpenAt>(dlsym(RTLD_NEXT,#SYM));mode_t m=0;if(needsMode(f)){va_list a;va_start(a,f);m=static_cast<mode_t>(va_arg(a,int));va_end(a);}return FN(fd,p,f,m);}
 FORWARD_OPEN(open,h_open,orig_open) FORWARD_OPEN(open64,h_open64,orig_open64)
@@ -134,4 +163,5 @@ FORWARD(int,fstatat,h_fstatat,orig_fstatat,(int fd,const char*p,struct stat*s,in
 FORWARD(DIR*,opendir,h_opendir,orig_opendir,(const char*p),(p))
 FORWARD(struct dirent*,readdir,h_readdir,orig_readdir,(DIR*d),(d))
 FORWARD(struct dirent64*,readdir64,h_readdir64,orig_readdir64,(DIR*d),(d))
+FORWARD(int,closedir,h_closedir,orig_closedir,(DIR*d),(d))
 #endif
