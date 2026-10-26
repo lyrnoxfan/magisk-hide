@@ -18,7 +18,7 @@ async function dashboard(token) {
     ['上次观察到的应用命名空间', data.namespace_report.observed], ['已核对 / 失败 / 待路径就绪', `${data.namespace_report.verified} / ${data.namespace_report.failed} / ${data.namespace_report.pending}`],
     ['自动重试 / 过期监视', data.service_running ? '运行中' : '未运行'], ['安全模式', data.safe_mode ? '开启' : '关闭'],
   ].map(([label, value]) => `<article class="card"><small>${label}</small><h2>${esc(value)}</h2></article>`).join('')}</section>
-  <article class="card warning"><p>本模块用空内容覆盖文件或目录，不删除原始数据，也不会让路径名消失。不隐藏 root，不绕过 Play Integrity。</p><p>系统挂载与应用命名空间分别核对；服务每 5 秒尝试覆盖可访问的 Android 应用与 Zygote 命名空间。不是应用启动前的原子拦截，新进程在扫描前、已打开文件、缓存和其他存储别名仍可能访问原内容；失败或待就绪不代表已覆盖。</p></article>
+  <article class="card warning"><p>本模块用空内容覆盖文件或目录，不删除原始数据，也不会让路径名消失。不隐藏 root，不绕过 Play Integrity。</p><p>系统挂载与应用命名空间分别核对；本地规则每 5 秒核对；应用与 Zygote 命名空间约每 30 秒扫描，新进程可能延后覆盖。临时到期在下一次 5 秒本地轮询触发跨命名空间恢复；停用、删除、安全模式操作立即尝试恢复。锁等待、扫描耗时或卸载失败仍可能延迟完成。不是应用启动前的原子拦截，新进程在扫描前、已打开文件、缓存和其他存储别名仍可能访问原内容；失败或待就绪不代表已覆盖。</p></article>
   <p class="meta">版本 ${esc(data.version)} · Android ${esc(data.android)}</p><button id="refresh">刷新</button><button id="reload">重新应用并启动监视</button>`);
   document.querySelector('#refresh').onclick = () => show('dashboard');
   document.querySelector('#reload').onclick = event => mutate(event.currentTarget, () => run('reload'), 'dashboard');

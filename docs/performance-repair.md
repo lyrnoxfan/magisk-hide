@@ -16,12 +16,19 @@ On this Linux host, baseline `7a3ec20` with only the counter instrumented vs thi
 
 | rules | base median us/call | patched median us/call | canonicalizations across 35000 probes |
 |---|---:|---:|---|
-| none | 2.979 | 0.677 | 35000 -> 0 |
-| configured managed path | 2.877 | 1.251 | 35000 -> 0 |
+| none | 2.979 | 0.702 | 35000 -> 0 |
+| configured managed path | 2.877 | 1.267 | 35000 -> 0 |
 
-These are roughly 77% / 57% lower host wrapper times for this one unrelated-path workload, not Android FPS, battery, UI latency or proof the phone no longer lags. Storage-tree access, JNI/Java hook overhead and actual namespace scan costs are not represented by this microbenchmark.
+These are roughly 76% / 56% lower host wrapper times for this one unrelated-path workload, not Android FPS, battery, UI latency or proof the phone no longer lags. Storage-tree access, JNI/Java hook overhead and actual namespace scan costs are not represented by this microbenchmark.
 
 `tests/native_view.sh` exercises selected/control/restore, exact-file/dir boundaries, symlink alias access, relative openat, concurrent readers and configuration swaps on real Linux files. `tests/test_namespace_budget.py` exercises idle scan avoidance, eligible shared namespaces and service scan cadence without entering real namespaces. JVM tests cover policy aliases and boundaries.
 
 ## Still unverified
 No actual LSPosed-injected selected/control/restore test, Android 17 acceptance, or real-phone lag benchmark has passed here. Build/lint/JVM, Linux wrappers and provider IPC are separate evidence. The user's original no-hiding outcome remains unresolved until a real injected access route is verified; do not describe this patch as a confirmed fix for their device.
+
+## Failure-chain review (static, not device verification)
+- `handleLoadPackage` skips the module itself and framework UID, then reads the UID/package-authenticated provider at `Application.attach`. It is a process-start snapshot; early access before attach, isolated processes, shared UIDs, and later config edits without a full process restart do not get this view.
+- Saving grants configured target packages read-URI visibility; the provider checks package/UID and Android user before returning only that package's rules. IPC/build tests do not prove this call succeeds inside an LSPosed-injected Android 17 app.
+- APK contains legacy Xposed Java/native entry assets and both arm64-v8a/x86_64 libraries. `native_init` installs resolved libc symbols; `configureNative` reports the successful count. Packaging/symbol presence does not prove runtime loading or that a missed access goes through those symbols.
+- Added managed Android alias semantics can cover previously unmatched lexical aliases when canonicalization is unavailable. No trace from the failing phone proves which path it uses. Direct syscalls, MediaStore/another process, pre-opened descriptors and cached listings remain uncovered.
+- No usable AVD or KVM device was available for this follow-up. Do not convert these static observations into a claim that original no-hiding or device lag is fixed.
