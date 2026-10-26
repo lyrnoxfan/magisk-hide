@@ -19,7 +19,25 @@ public final class PathPolicy {
         String p = "/" + String.join("/", parts);
         if (p.equals("/sdcard") || p.startsWith("/sdcard/")) p="/storage/emulated/0"+p.substring(7);
         if (p.equals("/storage/self/primary") || p.startsWith("/storage/self/primary/")) p="/storage/emulated/0"+p.substring(21);
+        // Android exposes the same emulated-storage tree through these FUSE mount paths.
+        String[] segments = p.split("/");
+        if (segments.length >= 5 && segments[1].equals("mnt") && segments[2].equals("user") && segments[4].equals("primary") && segments[3].matches("[0-9]+")) {
+            p = "/storage/emulated/" + segments[3] + suffix(segments, 5);
+        } else if (segments.length >= 6 && segments[1].equals("mnt") && segments[2].equals("runtime") &&
+                Arrays.asList("default", "read", "write").contains(segments[3]) && segments[4].equals("emulated") && segments[5].matches("[0-9]+")) {
+            p = "/storage/emulated/" + segments[5] + suffix(segments, 6);
+        } else if (segments.length >= 6 && segments[1].equals("mnt") && segments[2].equals("pass_through") &&
+                segments[4].equals("emulated") && segments[3].matches("[0-9]+" ) && segments[5].matches("[0-9]+")) {
+            p = "/storage/emulated/" + segments[5] + suffix(segments, 6);
+        } else if (segments.length >= 4 && segments[1].equals("data") && segments[2].equals("media") && segments[3].matches("[0-9]+")) {
+            p = "/storage/emulated/" + segments[3] + suffix(segments, 4);
+        }
         return p;
+    }
+    private static String suffix(String[] parts, int from) {
+        StringBuilder out = new StringBuilder();
+        for (int i=from;i<parts.length;i++) if (!parts[i].isEmpty()) out.append('/').append(parts[i]);
+        return out.toString();
     }
     public static boolean allowed(String p) {
         // Root /Download etc are intentionally rejected: two components beneath the user root.
@@ -27,6 +45,17 @@ public final class PathPolicy {
         if(!p.startsWith("/storage/emulated/")) return false;
         String[] s=p.substring(18).split("/");
         return s.length>=3 && s[0].matches("[0-9]+") && !s[1].isEmpty() && !s[2].isEmpty();
+    }
+    /** Fast lexical gate before normalization or canonical filesystem resolution. */
+    public static boolean mayMatch(List<Rule> rules, String raw) {
+        if (rules == null || rules.isEmpty() || raw == null || !raw.startsWith("/")) return false;
+        boolean managedAlias = raw.startsWith("/storage/") || raw.equals("/sdcard") || raw.startsWith("/sdcard/") ||
+                raw.startsWith("/mnt/user/") || raw.startsWith("/mnt/runtime/") || raw.startsWith("/mnt/pass_through/") ||
+                raw.startsWith("/data/media/") || raw.startsWith("/data/local/tmp/");
+        if (!managedAlias) return false;
+        // Keep canonical alias detection inside supported storage roots. Private app
+        // paths are rejected above, but a storage sibling may be a symlink.
+        return true;
     }
     public static boolean validPackage(String p) { return p != null && p.length()<=255 && p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+") && !p.equals("io.github.lyrnoxfan.folderhide"); }
     public static boolean hidden(List<Rule> rules, String p) {

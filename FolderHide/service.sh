@@ -32,6 +32,10 @@ fh_unlock
 trap 'rm -f "$FH_RUNTIME/service.pid"; exit 0' INT TERM
 # Storage can be credential encrypted. Missing paths are retried after unlock,
 # not silently abandoned after an arbitrary one-shot 15-second boot delay.
+# The local mount/expiry check remains 5 seconds. Cross-namespace discovery is
+# explicitly eventual (up to ~30 seconds plus scan time), and runs immediately
+# on configuration actions. Avoid a full /proc walk every 5 seconds.
+fh_scope_tick=0
 while :; do
   if [ -e "$MODDIR/disable" ] || [ -e "$MODDIR/remove" ]; then
     if fh_lock; then fh_unmount_all_scopes; fh_unlock; fi
@@ -39,7 +43,11 @@ while :; do
   fi
   if fh_lock; then
     # Reconciliation is idempotent: healthy mounts are never unmounted/remounted.
+    FH_SKIP_NAMESPACE_SCAN=1
+    if [ "$fh_scope_tick" = 0 ]; then FH_SKIP_NAMESPACE_SCAN=0; fi
     fh_reconcile all
+    unset FH_SKIP_NAMESPACE_SCAN
+    fh_scope_tick=$(( (fh_scope_tick+1) % 6 ))
     fh_unlock
   fi
   sleep 5
