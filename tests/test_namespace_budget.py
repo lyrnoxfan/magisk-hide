@@ -34,7 +34,7 @@ fh_sync_namespaces reconcile
  def test_service_full_scan_once_per_six_local_checks(self):
   source=(ROOT/'FolderHide/service.sh').read_text();loop=source[source.index('fh_scope_tick=0'):]
   with tempfile.TemporaryDirectory() as tmp:
-   script=f'''MODDIR="{tmp}"
+   script=f'''MODDIR="{tmp}"; FH_RULES="/dev/null"
 fh_lock() {{ return 0; }}; fh_unlock() {{ :; }}
 fh_reconcile() {{ echo "$FH_SKIP_NAMESPACE_SCAN"; }}
 sleep() {{ ticks=$(( ${{ticks:-0}}+1 )); [ "$ticks" -lt 12 ] || exit 0; }}
@@ -42,4 +42,36 @@ sleep() {{ ticks=$(( ${{ticks:-0}}+1 )); [ "$ticks" -lt 12 ] || exit 0; }}
    result=subprocess.run(['sh','-c',script],capture_output=True,text=True)
    self.assertEqual(result.returncode,0,result.stderr)
    self.assertEqual(result.stdout.splitlines(),['0','1','1','1','1','1']*2)
+ def test_expiry_bypasses_throttle_and_retries_failures(self):
+  source=(ROOT/'FolderHide/service.sh').read_text();loop=source[source.index('fh_scope_tick=0'):]
+  with tempfile.TemporaryDirectory() as tmp:
+   p=pathlib.Path(tmp);rules=p/'rules';rules.write_text('1|/test|file|1|temporary||1|1|9999999999\n')
+   script=f'''MODDIR="{tmp}"; FH_RULES="{rules}"; clock=1; calls=0
+fh_lock() {{ return 0; }}; fh_unlock() {{ :; }}
+date() {{ echo "$clock"; }}
+fh_reconcile() {{ calls=$((calls+1)); echo "$FH_SKIP_NAMESPACE_SCAN"; [ "$calls" != 2 ]; }}
+sleep() {{ clock=$((clock+1)); [ "$clock" -lt 5 ] || exit 0; if [ "$clock" = 2 ]; then echo '1|/test|file|1|temporary||1|1|2' > "$FH_RULES"; fi; }}
+{loop}'''
+   result=subprocess.run(['sh','-c',script],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,result.stderr)
+   self.assertEqual(result.stdout.splitlines(),['0','0','0','1'])
+ def test_manual_restoration_does_not_use_service_throttle(self):
+  # Execute real disable/delete functions with a recording sync primitive.
+  with tempfile.TemporaryDirectory() as tmp:
+   p=pathlib.Path(tmp);(p/'rules').write_text('1|/test|file|1|global||1|1|\n')
+   script=f'''MODDIR="{ROOT}/FolderHide"
+. "{ROOT}/FolderHide/scripts/core.sh"
+FH_RULES="{p}/rules"; FH_MOUNTS="{p}/mounts"; FH_RUNTIME="{p}"
+fh_require_id() {{ :; }}; fh_now() {{ echo 1; }}; fh_result() {{ [ "$1" = 0 ]; }}; fh_json_ok() {{ :; }}
+fh_unmount_id() {{ echo local; }}
+fh_sync_namespaces() {{ echo "$1:${{FH_SKIP_NAMESPACE_SCAN:-0}}"; }}
+fh_reconcile() {{ fh_sync_namespaces reconcile; }}
+fh_set_enabled 1 0
+fh_delete_rule 1
+fh_unmount_all() {{ echo all-local; }}
+fh_unmount_all_scopes
+'''
+   result=subprocess.run(['sh','-c',script],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,result.stderr)
+   self.assertEqual(result.stdout.splitlines(),['reconcile:0','local','unmount:0','all-local','cleanup:0'])
 if __name__=='__main__':unittest.main()

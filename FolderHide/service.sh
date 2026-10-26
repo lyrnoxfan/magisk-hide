@@ -36,6 +36,7 @@ trap 'rm -f "$FH_RUNTIME/service.pid"; exit 0' INT TERM
 # explicitly eventual (up to ~30 seconds plus scan time), and runs immediately
 # on configuration actions. Avoid a full /proc walk every 5 seconds.
 fh_scope_tick=0
+fh_expiry_ack=''
 while :; do
   if [ -e "$MODDIR/disable" ] || [ -e "$MODDIR/remove" ]; then
     if fh_lock; then fh_unmount_all_scopes; fh_unlock; fi
@@ -45,7 +46,13 @@ while :; do
     # Reconciliation is idempotent: healthy mounts are never unmounted/remounted.
     FH_SKIP_NAMESPACE_SCAN=1
     if [ "$fh_scope_tick" = 0 ]; then FH_SKIP_NAMESPACE_SCAN=0; fi
+    # Expiry restoration must not wait for routine discovery throttling. Retry
+    # every local tick until a full reconciliation reports success.
+    fh_expiry_due=$(awk -F'|' -v now="$(date +%s)" '$4==1 && $5=="temporary" && $9!="" && $9+0<=now {print $1 "|" $9}' "$FH_RULES")
+    if [ "$fh_expiry_due" != "$fh_expiry_ack" ]; then FH_SKIP_NAMESPACE_SCAN=0; fi
     fh_reconcile all
+    fh_tick_rc=$?
+    if [ "$fh_tick_rc" = 0 ]; then fh_expiry_ack=$fh_expiry_due; fi
     unset FH_SKIP_NAMESPACE_SCAN
     fh_scope_tick=$(( (fh_scope_tick+1) % 6 ))
     fh_unlock
